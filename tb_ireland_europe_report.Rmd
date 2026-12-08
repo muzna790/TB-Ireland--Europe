@@ -1,0 +1,428 @@
+---
+title: "Tuberculosis in Ireland and the EU/EEA, 2000–2023"
+subtitle: "Trends, annual percent change, and progress towards the WHO End TB milestones"
+author: "Muzna Zaman, MPH"
+date: "`r format(Sys.Date(), '%d %B %Y')`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    number_sections: true
+    code_folding: hide
+    theme: flatly
+    df_print: paged
+---
+
+```{r setup, include = FALSE}
+# TRUE when rendering the full HTML report, FALSE for REPORT.md (GitHub Markdown)
+is_html <- isTRUE(knitr::pandoc_to(c("html", "html4", "html5")))
+
+knitr::opts_chunk$set(
+  echo = is_html,   # code folded in HTML, hidden in REPORT.md
+  message = FALSE, warning = FALSE,
+  fig.width = 9, fig.height = 5.5, dpi = 150, fig.align = "center"
+)
+
+library(tidyverse)
+library(here)
+library(scales)
+library(ggrepel)
+library(patchwork)
+library(gt)
+library(sf)
+library(rnaturalearth)
+
+source(here("R", "functions.R"))
+
+fig_dir <- here("output", "figures")
+tab_dir <- here("output", "tables")
+save_fig <- function(p, name, w = 9, h = 5.5) {
+  # PNG for slides/CV; SVG (small, sharp text format) for the GitHub README
+  ggsave(file.path(fig_dir, paste0(name, ".png")), p, width = w, height = h,
+         dpi = 300, bg = "white")
+  ggsave(file.path(fig_dir, paste0(name, ".svg")), p, width = w, height = h,
+         bg = "white", device = svglite::svglite)
+}
+
+# Save a figure, then show it: the live plot in HTML, the saved SVG in REPORT.md
+show_fig <- function(p, name, w = 9, h = 5.5) {
+  save_fig(p, name, w, h)
+  if (is_html) p else
+    knitr::include_graphics(file.path("output", "figures", paste0(name, ".svg")),
+                            error = FALSE, rel_path = FALSE)
+}
+
+tb <- readRDS(here("data", "processed", "tb_europe.rds"))
+first_yr <- min(tb$year); last_yr <- max(tb$year)
+
+data_caption <- paste0("Source: WHO Global TB Programme burden estimates (",
+                       first_yr, "–", last_yr, "). EU/EEA excludes Liechtenstein (no data).")
+```
+
+# Background
+
+Ireland is a **low-incidence country** for tuberculosis (TB), defined by WHO as fewer than 10 cases per 100,000 population per year. In the EU/EEA, TB burden is still very uneven. Some countries are close to "pre-elimination", while a few in eastern Europe still have rates several times higher.
+
+The **WHO End TB Strategy** (2015 baseline) sets these milestones:
+
+| Milestone | Reduction in TB incidence **rate** | Reduction in TB **deaths** (number) |
+|---|---|---|
+| 2020 | 20% | 35% |
+| 2025 | 50% | 75% |
+| 2030 (SDG) | 80% | 90% |
+
+**Aims.** This report describes:
+
+1. how TB incidence in Ireland changed between `r first_yr` and `r last_yr`;
+2. how Ireland compares with the other 28 EU/EEA countries (and the UK);
+3. the average annual percent change (APC) in incidence for each country;
+4. progress towards the End TB milestones;
+5. the effect of the COVID-19 pandemic on TB notifications.
+
+# Data and methods
+
+**Data.** Country-year estimates from the WHO Global TB Programme (`r first_yr`–`r last_yr`), accessed through the TidyTuesday mirror of the getTBinR extract (`R/01_download_data.R`). The analysis covers **`r sum(unique(tb$iso3) != "GBR")` EU/EEA countries** and the **United Kingdom**. The UK is shown as an extra comparator and is never counted in EU/EEA summaries.
+
+**Key variables.**
+
+- *Estimated incidence* (`e_inc_100k`, `e_inc_num`): WHO's modelled estimate of all new TB episodes, diagnosed or not.
+- *Notification rate* (`c_newinc_100k`): new and relapse cases actually reported to the surveillance system.
+- *Estimated deaths* (`e_mort_num`) and *case detection rate* (`c_cdr`, notified ÷ estimated incidence).
+
+**Statistical methods.**
+
+- *Pooled EU/EEA rate* = Σ estimated cases ÷ Σ population × 100,000 (a population-weighted rate). The *EU/EEA median* gives each country equal weight.
+- *Annual percent change (APC).* For each country, a quasi-Poisson log-linear model:
+  $\log E[\text{cases}_t] = \beta_0 + \beta_1 \text{year}_t + \log(\text{population}_t)$.
+  APC $= (e^{\beta_1}-1)\times100$, with 95% Wald confidence intervals. The quasi-Poisson family allows for over-dispersion. Models were fitted separately for 2000–`r last_yr` and for the End TB period 2015–`r last_yr`.
+- *Progress towards milestones*: % change in the estimated incidence rate and in estimated deaths between 2015 and `r last_yr`.
+- *COVID-19 effect*: the 2015–2019 notification trend was fitted, projected forward to 2020–`r last_yr`, and compared with observed notifications (observed/expected ratio).
+
+All analysis was done in R `r getRversion()` (tidyverse, ggplot2, sf, gt).
+
+# Results
+
+## TB in Ireland over time
+
+```{r ireland-trend}
+ire <- tb |> filter(iso3 == "IRL")
+
+ire_first <- ire |> filter(year == first_yr)
+ire_2015  <- ire |> filter(year == 2015)
+ire_last  <- ire |> filter(year == last_yr)
+pct_drop_total <- (ire_last$inc_rate / ire_first$inc_rate - 1) * 100
+
+p1 <- ire |>
+  select(year, `Estimated incidence` = inc_rate, `Notified cases` = notif_rate) |>
+  pivot_longer(-year, names_to = "measure", values_to = "rate") |>
+  ggplot(aes(year, rate, colour = measure)) +
+  annotate("rect", xmin = 2019.5, xmax = 2021.5, ymin = -Inf, ymax = Inf,
+           alpha = 0.08, fill = "grey20") +
+  annotate("text", x = 2020.5, y = 12.6, label = "COVID-19", size = 3, colour = "grey40") +
+  geom_line(linewidth = 1) +
+  geom_point(size = 1.8) +
+  scale_colour_manual(values = c("Estimated incidence" = col_ireland,
+                                 "Notified cases" = "#5AAE61")) +
+  scale_y_continuous(limits = c(0, 13), breaks = seq(0, 12, 2)) +
+  scale_x_continuous(breaks = seq(2000, last_yr, 4)) +
+  labs(title = "TB incidence in Ireland has roughly halved since 2010",
+       subtitle = "Rate per 100,000 population",
+       x = NULL, y = NULL, colour = NULL, caption = data_caption) +
+  theme_tb()
+show_fig(p1, "fig1_ireland_trend")
+```
+
+Ireland's estimated TB incidence fell from **`r ire_first$inc_rate` per 100,000** in `r first_yr` (`r comma(ire_first$inc_num)` cases) to **`r ire_last$inc_rate` per 100,000** in `r last_yr` (`r comma(ire_last$inc_num)` cases), a fall of **`r round(abs(pct_drop_total))`%**. The rate was broadly flat until about 2009 and has declined steadily since. Notifications track the estimate closely, because WHO assumes a constant case detection rate of `r unique(ire$cdr)`% for Ireland. The small rise in `r last_yr` after the 2020–2022 low is consistent with the post-pandemic rebound seen across Europe.
+
+## Ireland compared with the EU/EEA
+
+```{r europe-trend, fig.height = 6}
+eu_summary <- tb |>
+  filter(in_eu_eea) |>
+  group_by(year) |>
+  summarise(
+    pooled = sum(inc_num) / sum(pop) * 1e5,
+    median = median(inc_rate),
+    .groups = "drop"
+  )
+
+lab_df <- tb |> filter(year == last_yr, iso3 %in% c("IRL", "GBR", "ROU", "LTU"))
+
+p2 <- ggplot() +
+  geom_line(data = filter(tb, group == "Other EU/EEA"),
+            aes(year, inc_rate, group = country), colour = col_other, linewidth = 0.4) +
+  geom_line(data = eu_summary, aes(year, pooled, linetype = "EU/EEA pooled rate"),
+            colour = col_median, linewidth = 0.9) +
+  geom_line(data = eu_summary, aes(year, median, linetype = "EU/EEA median"),
+            colour = col_median, linewidth = 0.9) +
+  geom_line(data = filter(tb, iso3 == "GBR"), aes(year, inc_rate),
+            colour = col_uk, linewidth = 1) +
+  geom_line(data = filter(tb, iso3 == "IRL"), aes(year, inc_rate),
+            colour = col_ireland, linewidth = 1.4) +
+  geom_text_repel(data = lab_df, aes(year, inc_rate, label = country),
+                  nudge_x = 1.2, direction = "y", hjust = 0, size = 3.3,
+                  colour = c("Ireland" = col_ireland, "United Kingdom" = col_uk,
+                             "Romania" = "grey40", "Lithuania" = "grey40")[lab_df$country],
+                  segment.colour = NA) +
+  scale_y_log10(breaks = c(2, 5, 10, 20, 50, 100, 150)) +
+  scale_x_continuous(breaks = seq(2000, last_yr, 4), expand = expansion(mult = c(0.02, 0.15))) +
+  scale_linetype_manual(values = c("EU/EEA pooled rate" = "solid", "EU/EEA median" = "dashed")) +
+  labs(title = "Ireland tracks the EU/EEA median and sits well below the pooled rate",
+       subtitle = "Estimated TB incidence per 100,000 (log scale). Grey lines = individual EU/EEA countries",
+       x = NULL, y = NULL, linetype = NULL, caption = data_caption) +
+  theme_tb()
+show_fig(p2, "fig2_ireland_vs_europe", h = 6)
+
+eu_last <- eu_summary |> filter(year == last_yr)
+rank_last <- tb |> filter(in_eu_eea, year == last_yr) |>
+  mutate(rank = rank(inc_rate, ties.method = "min")) |> filter(iso3 == "IRL")
+n_eu <- sum(tb$in_eu_eea & tb$year == last_yr)
+```
+
+In `r last_yr`, Ireland's estimated incidence (`r ire_last$inc_rate`/100,000) was below both the EU/EEA median (`r round(eu_last$median, 1)`) and the pooled EU/EEA rate (`r round(eu_last$pooled, 1)`). It ranked **`r rank_last$rank` of `r n_eu`** from lowest to highest. The pooled rate is higher than the median because a few populous, higher-incidence countries (notably Romania and Poland) carry much of the absolute burden.
+
+```{r map, fig.height = 7}
+sf::sf_use_s2(FALSE)
+# Project first (ETRS89 / LAEA Europe, the standard EU mapping projection),
+# then crop to a rectangle in projected metres so the frame is not distorted.
+europe <- ne_countries(scale = "small", returnclass = "sf") |>
+  select(adm0_a3, geometry) |>
+  st_transform(3035) |>
+  st_crop(xmin = 2400000, xmax = 6500000, ymin = 1350000, ymax = 5450000) |>
+  left_join(filter(tb, year == last_yr), by = c("adm0_a3" = "iso3"))
+
+p3 <- ggplot(europe) +
+  geom_sf(aes(fill = inc_rate), colour = "white", linewidth = 0.2) +
+  geom_sf(data = filter(europe, adm0_a3 == "IRL"), fill = NA,
+          colour = col_ireland, linewidth = 0.9) +
+  scale_fill_distiller(palette = "YlOrRd", direction = 1, trans = "log10",
+                       na.value = "grey92", breaks = c(3, 5, 10, 20, 50),
+                       name = "Incidence per 100,000\n(log scale)") +
+  labs(title = paste("Estimated TB incidence,", last_yr),
+       subtitle = "EU/EEA and UK; Ireland outlined in green. Grey = outside the study area",
+       caption = data_caption) +
+  theme_void(base_size = 11) +
+  theme(plot.title = element_text(face = "bold"), legend.position = "right",
+        plot.caption = element_text(colour = "grey40", hjust = 0))
+show_fig(p3, "fig3_map_incidence", w = 8, h = 7)
+```
+
+## Annual percent change (APC) by country
+
+```{r apc}
+apc_all <- tb |>
+  group_by(country, iso3, group) |>
+  group_modify(~ bind_rows(
+    fit_apc(.x)                        |> mutate(period = paste0("2000–", last_yr)),
+    fit_apc(filter(.x, year >= 2015))  |> mutate(period = paste0("2015–", last_yr))
+  )) |>
+  ungroup()
+
+write_csv(apc_all, file.path(tab_dir, "apc_by_country.csv"))
+
+apc_long <- apc_all |> filter(period == paste0("2000–", last_yr))
+ord <- apc_long |> arrange(desc(apc)) |> pull(country)
+
+p4 <- apc_all |>
+  mutate(country = factor(country, levels = ord)) |>
+  ggplot(aes(apc, country, colour = group)) +
+  geom_vline(xintercept = 0, colour = "grey50") +
+  geom_pointrange(aes(xmin = apc_lo, xmax = apc_hi), size = 0.25, linewidth = 0.6) +
+  facet_wrap(~ period, scales = "free_x") +
+  scale_colour_manual(values = c("Ireland" = col_ireland, "United Kingdom" = col_uk,
+                                 "Other EU/EEA" = "grey45")) +
+  labs(title = "Almost every country saw TB incidence fall, but at very different speeds",
+       subtitle = "Annual percent change in estimated incidence rate (95% CI), quasi-Poisson log-linear model",
+       x = "Annual percent change (%)", y = NULL, colour = NULL, caption = data_caption) +
+  theme_tb() +
+  theme(panel.grid.major.y = element_blank())
+show_fig(p4, "fig4_apc_forest", h = 8)
+
+ire_apc <- apc_all |> filter(iso3 == "IRL")
+ire_apc_long  <- ire_apc |> filter(period == paste0("2000–", last_yr))
+ire_apc_short <- ire_apc |> filter(period == paste0("2015–", last_yr))
+eu_pooled_apc <- tb |> filter(in_eu_eea) |>
+  group_by(year) |> summarise(inc_num = sum(inc_num), pop = sum(pop)) |>
+  fit_apc()
+fmt_apc <- function(x) sprintf("%.1f%% (95%% CI %.1f to %.1f)", x$apc, x$apc_lo, x$apc_hi)
+```
+
+Over `r first_yr`–`r last_yr`, Ireland's incidence rate had an APC of **`r fmt_apc(ire_apc_long)`**. For the EU/EEA as a whole (pooled), the APC was **`r fmt_apc(eu_pooled_apc)`**. Since 2015, Ireland's decline has sped up, to an APC of **`r fmt_apc(ire_apc_short)`**. Note that the wide intervals for small countries (e.g. Iceland, Malta, Luxembourg) reflect small case numbers.
+
+## Progress towards the End TB Strategy milestones
+
+```{r endtb, fig.height = 7}
+endtb <- tb |>
+  filter(year %in% c(2015, last_yr)) |>
+  select(country, iso3, group, year, inc_rate, mort_num) |>
+  pivot_wider(names_from = year, values_from = c(inc_rate, mort_num)) |>
+  mutate(
+    inc_change  = (.data[[paste0("inc_rate_", last_yr)]] / inc_rate_2015 - 1) * 100,
+    mort_change = (.data[[paste0("mort_num_", last_yr)]] / mort_num_2015 - 1) * 100,
+    met_2020_inc = inc_change <= -20,
+    met_2025_inc = inc_change <= -50
+  )
+write_csv(endtb, file.path(tab_dir, "endtb_progress.csv"))
+
+p5 <- endtb |>
+  mutate(country = fct_reorder(country, inc_change)) |>
+  ggplot(aes(inc_change, country, fill = group)) +
+  geom_col(width = 0.7) +
+  geom_vline(xintercept = c(-20, -50), linetype = "dashed", colour = "grey20") +
+  annotate("text", x = c(-20, -50), y = 31.2, label = c("2020 milestone\n(-20%)", "2025 milestone\n(-50%)"),
+           size = 2.8, vjust = 0) +
+  scale_fill_manual(values = c("Ireland" = col_ireland, "United Kingdom" = col_uk,
+                               "Other EU/EEA" = "grey70")) +
+  scale_y_discrete(expand = expansion(add = c(0.6, 3))) +
+  labs(title = paste0("Change in TB incidence rate, 2015 to ", last_yr),
+       subtitle = "Bars left of the dashed lines have already reached that End TB milestone",
+       x = "% change in estimated incidence rate", y = NULL, fill = NULL, caption = data_caption) +
+  theme_tb() + theme(panel.grid.major.y = element_blank())
+show_fig(p5, "fig5_endtb_progress", h = 7)
+
+ire_end <- endtb |> filter(iso3 == "IRL")
+eu_end  <- endtb |> filter(iso3 != "GBR")
+```
+
+Between 2015 and `r last_yr`, Ireland's estimated incidence rate fell by **`r round(abs(ire_end$inc_change))`%**, so it **passed the 2020 milestone (−20%)**. It still needs to fall from `r ire_end[[paste0("inc_rate_", last_yr)]]` to about `r round(ire_end$inc_rate_2015 * 0.5, 1)` per 100,000 to reach the 2025 milestone (−50%). Across the EU/EEA, **`r sum(eu_end$met_2020_inc)` of `r nrow(eu_end)`** countries had passed the 2020 incidence milestone and **`r sum(eu_end$met_2025_inc)`** had already passed the 2025 one by `r last_yr`.
+
+For deaths, Ireland's estimate changed by `r sprintf("%+.0f%%", ire_end$mort_change)` (`r ire_end$mort_num_2015` → `r ire_end[[paste0("mort_num_", last_yr)]]`). However, the WHO mortality rate estimate for Ireland is the same in every year from 2015 onwards (`r unique(filter(ire, year >= 2015)$mort_rate)` per 100,000); only the population changes. This suggests it is carried forward rather than re-estimated each year, so it should not be over-interpreted (see Limitations).
+
+## The COVID-19 dip in TB notifications
+
+```{r covid, fig.height = 4.8}
+# Use only countries with complete notification data for 2015 onwards, so the
+# pooled series always contains the same countries (this drops Latvia, which
+# has no notification rate for 2018-2020 and 2023).
+complete_iso <- tb |>
+  filter(in_eu_eea, year >= 2015) |>
+  group_by(iso3) |>
+  summarise(complete = all(!is.na(notif_num)), .groups = "drop") |>
+  filter(complete) |>
+  pull(iso3)
+dropped <- setdiff(tb$country[tb$in_eu_eea], tb$country[tb$iso3 %in% complete_iso])
+
+eu_pooled_notif <- tb |>
+  filter(iso3 %in% complete_iso) |>
+  group_by(year) |>
+  summarise(notif_num = sum(notif_num), pop = sum(pop), .groups = "drop")
+
+covid <- bind_rows(
+  expected_vs_observed(filter(tb, iso3 == "IRL")) |> mutate(series = "Ireland"),
+  expected_vs_observed(eu_pooled_notif)            |> mutate(series = "EU/EEA (pooled)")
+) |>
+  filter(year >= 2015) |>
+  mutate(series = factor(series, levels = c("Ireland", "EU/EEA (pooled)")))
+
+write_csv(select(covid, series, year, observed, expected, expected_lo, expected_hi, obs_exp),
+          file.path(tab_dir, "covid_observed_vs_expected.csv"))
+
+p6 <- ggplot(covid, aes(year)) +
+  geom_ribbon(aes(ymin = expected_lo, ymax = expected_hi), fill = "grey85") +
+  geom_line(aes(y = expected, linetype = "Expected (2015–19 trend)"), colour = "grey30") +
+  geom_line(aes(y = observed, linetype = "Observed"), colour = col_ireland, linewidth = 1) +
+  geom_point(aes(y = observed), colour = col_ireland, size = 1.6) +
+  geom_vline(xintercept = 2019.5, colour = "grey60", linetype = "dotted") +
+  facet_wrap(~ series, scales = "free_y") +
+  scale_y_continuous(labels = comma, limits = c(0, NA)) +
+  scale_x_continuous(breaks = seq(2015, last_yr, 2)) +
+  scale_linetype_manual(values = c("Observed" = "solid", "Expected (2015–19 trend)" = "dashed")) +
+  labs(title = "Notifications fell below the pre-pandemic trend in 2020",
+       subtitle = "Notified new and relapse TB cases; shaded band = 95% CI of the projected trend",
+       x = NULL, y = "Notified cases", linetype = NULL, caption = data_caption) +
+  theme_tb()
+show_fig(p6, "fig6_covid_notifications", h = 4.8)
+
+oe <- covid |> filter(year == 2020) |> select(series, obs_exp)
+oe_ire <- oe$obs_exp[oe$series == "Ireland"]
+oe_eu  <- oe$obs_exp[oe$series == "EU/EEA (pooled)"]
+```
+
+```{r covid-numbers}
+oe_ire_2019 <- covid |> filter(series == "Ireland", year == 2019) |> pull(obs_exp)
+```
+
+In 2020, notified TB cases in the EU/EEA as a whole (`r length(complete_iso)` countries with complete data; `r paste(dropped, collapse = ", ")` excluded) were **`r round((1 - oe_eu) * 100)`% below** the number expected from the 2015–2019 trend (observed/expected = `r round(oe_eu, 2)`). For Ireland, 2020 notifications were `r round(abs(1 - oe_ire) * 100)`% `r ifelse(oe_ire < 1, "below", "above")` expected (O/E = `r round(oe_ire, 2)`). However, Ireland's notifications had already dropped below the trend line in 2019 (O/E = `r round(oe_ire_2019, 2)`), and with only about 250 cases a year the confidence band is wide. The Irish data therefore cannot separate a pandemic effect from a continuing decline. At the European level, fewer notifications during the pandemic probably reflect disrupted diagnosis and care-seeking as well as reduced transmission. Pooled notifications stayed low in 2021 and had returned to about the expected level by `r last_yr`. That fits with some delayed diagnoses being caught up, though it does not prove it.
+
+## Summary table
+
+```{r table1}
+tab1 <- tb |>
+  filter(year %in% c(first_yr, 2015, last_yr)) |>
+  select(country, iso3, group, year, inc_rate) |>
+  pivot_wider(names_from = year, values_from = inc_rate, names_prefix = "inc_") |>
+  left_join(apc_all |> filter(period == paste0("2000–", last_yr)) |>
+              select(iso3, apc, apc_lo, apc_hi), by = "iso3") |>
+  left_join(select(endtb, iso3, inc_change), by = "iso3") |>
+  arrange(.data[[paste0("inc_", last_yr)]]) |>
+  mutate(apc_ci = sprintf("%.1f (%.1f, %.1f)", apc, apc_lo, apc_hi))
+
+write_csv(tab1, file.path(tab_dir, "table1_summary.csv"))
+
+tab1_out <- tab1 |>
+  select(country, group, starts_with("inc_"), apc_ci)
+
+if (!is_html) {
+  # Plain Markdown table for REPORT.md on GitHub
+  tab1_out |>
+    mutate(inc_change = sprintf("%+.0f%%", inc_change),
+           country = ifelse(country == "Ireland", "**Ireland**", country)) |>
+    select(-group) |>
+    knitr::kable(col.names = c("Country", first_yr, "2015", last_yr,
+                               paste0("% change 2015–", last_yr),
+                               paste0("APC ", first_yr, "–", last_yr, " (95% CI)")),
+                 caption = "Table 1. Estimated TB incidence per 100,000, EU/EEA and UK")
+} else tab1_out |>
+  gt(groupname_col = NULL) |>
+  cols_hide(group) |>
+  cols_label(
+    country = "Country",
+    !!paste0("inc_", first_yr) := as.character(first_yr),
+    inc_2015 = "2015",
+    !!paste0("inc_", last_yr) := as.character(last_yr),
+    inc_change = paste0("% change 2015–", last_yr),
+    apc_ci = paste0("APC ", first_yr, "–", last_yr, " (95% CI)")
+  ) |>
+  tab_spanner(label = "Incidence per 100,000",
+              columns = starts_with("inc_") & !matches("change")) |>
+  fmt_number(columns = inc_change, decimals = 0, force_sign = TRUE) |>
+  tab_style(style = list(cell_fill(color = "#E5F5E0"), cell_text(weight = "bold")),
+            locations = cells_body(rows = country == "Ireland")) |>
+  tab_style(style = cell_text(style = "italic"),
+            locations = cells_body(rows = country == "United Kingdom")) |>
+  tab_header(title = "Table 1. Estimated TB incidence, EU/EEA and UK",
+             subtitle = paste("Sorted by", last_yr, "incidence; Ireland highlighted, UK in italics")) |>
+  tab_source_note(data_caption) |>
+  opt_row_striping()
+```
+
+# Discussion
+
+**Key findings.**
+
+- Ireland is a low-incidence country whose TB rate has roughly halved since 2010. It reached `r ire_last$inc_rate` per 100,000 in `r last_yr`, among the lower rates in the EU/EEA.
+- The decline since 2015 is enough to pass the End TB 2020 milestone but not yet the 2025 milestone.
+- The EU/EEA still has a strong east–west gradient: Romania and Lithuania have rates several times higher than Western European countries.
+- Across the EU/EEA, TB notifications fell sharply in 2020, which is consistent with pandemic disruption to health services. Ireland's numbers are too small to show a clear separate effect.
+
+**Limitations.**
+
+1. *Modelled estimates.* WHO incidence and mortality figures are estimates, not observed counts. For high-income countries they are largely derived from notifications with an assumed case detection rate (fixed at `r unique(ire$cdr)`% for Ireland). They are therefore not independent of surveillance.
+2. *Rounding.* WHO rounds published estimates to two significant figures. For small countries this adds noise to both the counts used in the models and the APCs.
+3. *Mortality.* Ireland's mortality rate estimate is constant from 2015 onwards, so trends in deaths cannot be reliably assessed from this source. Vital registration data from the CSO would be better.
+4. *Ecological, national-level data.* In low-incidence countries, much TB occurs in specific groups (e.g. people born in high-incidence countries, people experiencing homelessness, older adults). National rates cannot show these subgroup trends.
+5. *Linear trend assumption.* A single APC can hide changes in direction. A joinpoint (segmented) regression would identify when trends changed.
+
+**Possible extensions.**
+
+- Fit joinpoint models (`segmented` package) to find break-points in each country's trend.
+- Bring in HPSC (Ireland) or ECDC surveillance data broken down by age, sex and country of birth.
+- Repeat the analysis for TB mortality using Eurostat/CSO cause-of-death data.
+
+# Reproducibility
+
+Run `source("run_all.R")` from the project root to rebuild everything (data → figures → this report).
+
+```{r session-info}
+sessionInfo()
+```
