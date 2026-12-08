@@ -1,0 +1,13 @@
+.Rproj.user
+.Rhistory
+.RData
+.Ruserdata
+*_cache/
+*_files/
+analysis/*.html
+# Data are downloaded by R/01_download_data.R, so they are not stored in the repo
+data/raw/
+data/processed/
+# Large binary outputs: rebuilt by run_all.R (SVG versions are tracked)
+output/figures/*.png
+docs/
